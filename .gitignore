@@ -20,7 +20,6 @@ build/
 .idea/
 .DS_Store
 Thumbs.db
-*Zone.Identifier
 
 # Data: never commit real chat exports
 sample-data/real/
