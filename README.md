@@ -73,11 +73,27 @@ celery -A worker.celery_app:app worker -Q llm -n llm@%h --loglevel=INFO
 
 The API should create a queued `jobs` row and call
 `worker.tasks.enqueue_job(job_id)` after creating it. `file_key` must currently
-point to a local extracted-chat directory, a JSON conversation export, or an
-archive export. ChatGPT and Claude ZIP exports are supported, along with Gemini
-Takeout ZIP/TGZ archives containing `My Activity/Gemini Apps/My Activity.html`
-or a Gemini activity HTML/JSON file. These exports are normalized before being
-loaded; object-storage download is not implemented here. The API package is not
+point to a local extracted-chat directory or a supported export file:
+
+| Platform | Accepted input | Import behavior |
+|----------|----------------|-----------------|
+| ChatGPT | ZIP archive or `conversations.json` | Reads the active message branch through `current_node`; skips visually hidden messages. |
+| Claude | ZIP archive or JSON conversation file | Reads `conversations.json`, using `uuid`, `name`/`title`, and message timestamps. |
+| Gemini | Takeout ZIP/TGZ, `My Activity.html`, or activity JSON | Reads `My Activity/Gemini Apps/My Activity.html`; each prompt/response entry is imported as its own conversation. |
+
+Imports normalize text and timestamps before loading. Gemini entries have no
+source conversation ID or title, so the importer generates a stable ID and
+leaves the title empty. Takeout timezone abbreviations are converted for the
+supported common zones.
+
+Attachments and linked asset files are not imported. The database currently
+stores message text and timestamps, but not attachment references, per-message
+model names, or conversation update times. ChatGPT model names and export
+`updated_at` values are present in normalized files but are not persisted by the
+database loader. Tool-role messages are also not stored because the message
+schema only accepts `user`, `assistant`, and `system`.
+
+Object-storage download is not implemented here. The API package is not
 present, so its active-job limit still needs to be added by that integration.
 
 Jobs record `stage`, progress, and message counts in PostgreSQL. Score tasks
