@@ -116,10 +116,10 @@ class LoaderTests(unittest.TestCase):
             self.assertEqual(counts, (1, 1, 0))
             conversation_insert = cursor.executions[0][1]
             message_insert = cursor.executions[-1][1]
-            self.assertIsNone(conversation_insert[3])
+            self.assertEqual(conversation_insert[3], "mindtrace-file-chat")
             self.assertEqual(conversation_insert[4].tzinfo, load_extracted_chats.timezone.utc)
             self.assertEqual(message_insert[2], "Hello")
-            self.assertIsNone(message_insert[4])
+            self.assertEqual(message_insert[4], "mindtrace-import-1")
             self.assertEqual(message_insert[3].tzinfo, load_extracted_chats.timezone.utc)
 
     def test_loader_skips_bad_json_and_upserts_messages(self):

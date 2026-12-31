@@ -17,5 +17,4 @@ class ChatExtractor:
     ) -> list[Path]:
         if self.llm.strip().lower() == "claude":
             return extract_claude_chats(zip_path, out_dir)
-        else:
-            return None
+        raise ValueError(f"Unsupported chat export format: {self.llm}")

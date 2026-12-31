@@ -35,6 +35,66 @@ analysed by an LLM, and shown on a dashboard. Every finding links back to the or
 
 To stop everything: `docker compose down`
 
+## Weekly analysis and aggregates
+
+Apply `db/schema.sql` to the PostgreSQL database before running the workers. Run
+weekly analysis with `python -m worker.analyze`. It groups timestamped messages
+by conversation and UTC week, persists each bundle and its SHA-256 `input_hash`,
+and atomically replaces that conversation's weekly insights and evidence when
+the input changes. Messages without timestamps are not assigned to a week.
+
+The default `MINDTRACE_LLM_PROVIDER=fake` uses a deterministic test provider.
+To connect the planned Gemma model through OpenRouter, set
+`MINDTRACE_LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, and
+`MINDTRACE_LLM_MODEL=google/gemma-4-26b-a4b4-it:free` in `.env`. The OpenRouter
+adapter is isolated in `worker/analyze.py`; tests and local work can continue
+using the fake without changing the analysis pipeline.
+
+Insight categories are a fixed theme vocabulary, not diagnoses. Each evidence
+quote is checked against the cited source message and stored with its exact
+character offsets. The schema exposes `weekly_sentiment_aggregates`,
+`monthly_sentiment_aggregates`, `weekly_theme_counts`, `monthly_theme_counts`,
+`weekly_events`, and `monthly_events` views for the Insights API. There is no
+Insights API implementation in this repository yet, so its builder should
+confirm the view columns before wiring the response contract.
+
+## Celery workers
+
+Install worker and Celery dependencies with
+`python -m pip install -r worker/requirements.txt -r worker/requirements-celery.txt`,
+then start PostgreSQL and Redis with `docker compose up -d`. Run one worker per
+queue in separate WSL terminals:
+
+```sh
+celery -A worker.celery_app:app worker -Q parse -n parse@%h --loglevel=INFO
+celery -A worker.celery_app:app worker -Q score -n score@%h --loglevel=INFO
+celery -A worker.celery_app:app worker -Q llm -n llm@%h --loglevel=INFO
+```
+
+The API should create a queued `jobs` row and call
+`worker.tasks.enqueue_job(job_id)` after creating it. `file_key` must currently
+point to a local extracted-chat directory, a normalized JSON chat, or a Claude
+ZIP export; object-storage download and ChatGPT/Gemini archive parsers are not
+implemented here. The API package is not present, so its active-job limit still
+needs to be added by that integration.
+
+Jobs record `stage`, progress, and message counts in PostgreSQL. Score tasks
+are split into groups of 500, retries use exponential backoff, and a shared
+Redis fixed-window limiter caps real LLM requests per model (default 30/minute).
+Late acknowledgements, worker-loss rejection, persistent Redis queues, unique
+sentiment rows, and cached weekly bundle hashes make redelivered tasks
+idempotent. The LLM stage only marks a job done after all of its weekly bundles
+have been processed. Apply `db/migrations/003_celery_job_progress.sql` to an
+existing database, or use the updated `db/schema.sql` when creating a fresh
+database.
+
+Run the parser, loader, sentiment, and analysis edge-case suites with:
+
+```sh
+python -m pip install -r requirements-dev.txt
+pytest
+```
+
 ## Team rules
 
 - Never commit `.env`, API keys or passwords.
