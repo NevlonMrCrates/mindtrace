@@ -51,6 +51,79 @@ class ExtractionTests(unittest.TestCase):
             self.assertEqual(chat["messages"][1]["content"], "Hello\nback")
             self.assertEqual(chat["messages"][0]["sent_at"], "2026-01-01T12:01:00Z")
 
+    def test_chatgpt_zip_export_normalizes_mapping_messages_in_timestamp_order(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            archive = temp / "chatgpt.zip"
+            export = [
+                {
+                    "conversation_id": "chatgpt-123",
+                    "title": "Mapping export",
+                    "create_time": 1767268800,
+                    "mapping": {
+                        "assistant-node": {
+                            "message": {
+                                "id": "assistant-message",
+                                "author": {"role": "assistant"},
+                                "create_time": 1767268860,
+                                "content": {"content_type": "text", "parts": ["Reply"]},
+                            }
+                        },
+                        "user-node": {
+                            "message": {
+                                "id": "user-message",
+                                "author": {"role": "user"},
+                                "create_time": 1767268800,
+                                "content": {"content_type": "text", "parts": ["Question"]},
+                            }
+                        },
+                    },
+                }
+            ]
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("account/export/conversations.json", json.dumps(export))
+
+            saved = ChatExtractor("chatgpt").extract(archive, temp / "extracted")
+            chat = json.loads(saved[0].read_text(encoding="utf-8"))
+
+            self.assertEqual(saved[0].name, "chatgpt-123.json")
+            self.assertEqual([message["role"] for message in chat["messages"]], ["user", "assistant"])
+            self.assertEqual([message["content"] for message in chat["messages"]], ["Question", "Reply"])
+            self.assertEqual(chat["messages"][0]["uuid"], "user-message")
+            self.assertEqual(chat["created_at"], "2026-01-01T12:00:00Z")
+
+    def test_gemini_takeout_json_file_extracts_prompt_and_available_response(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            source = temp / "My Activity.json"
+            source.write_text(
+                json.dumps(
+                    [
+                        {
+                            "title": "Asked Gemini: Summarize this",
+                            "time": "2026-03-01T09:30:00Z",
+                            "details": [
+                                {"name": "Prompt", "value": "Summarize this"},
+                                {"name": "Response", "value": "A concise summary."},
+                            ],
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            saved = ChatExtractor("gemini").extract(source, temp / "extracted")
+            chat = json.loads(saved[0].read_text(encoding="utf-8"))
+
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(chat["title"], "Asked Gemini: Summarize this")
+            self.assertEqual([message["role"] for message in chat["messages"]], ["user", "assistant"])
+            self.assertEqual(
+                [message["content"] for message in chat["messages"]],
+                ["Summarize this", "A concise summary."],
+            )
+            self.assertEqual(chat["messages"][0]["sent_at"], "2026-03-01T09:30:00Z")
+
 
 class FakeCursor:
     def __init__(self):

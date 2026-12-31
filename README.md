@@ -73,10 +73,11 @@ celery -A worker.celery_app:app worker -Q llm -n llm@%h --loglevel=INFO
 
 The API should create a queued `jobs` row and call
 `worker.tasks.enqueue_job(job_id)` after creating it. `file_key` must currently
-point to a local extracted-chat directory, a normalized JSON chat, or a Claude
-ZIP export; object-storage download and ChatGPT/Gemini archive parsers are not
-implemented here. The API package is not present, so its active-job limit still
-needs to be added by that integration.
+point to a local extracted-chat directory, a JSON conversation export, or a
+ZIP export for ChatGPT, Claude, or Gemini. These exports are normalized before
+being loaded; object-storage download is not implemented here. The API package
+is not present, so its active-job limit still needs to be added by that
+integration.
 
 Jobs record `stage`, progress, and message counts in PostgreSQL. Score tasks
 are split into groups of 500, retries use exponential backoff, and a shared

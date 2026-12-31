@@ -1,4 +1,8 @@
+import json
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 from billiard.exceptions import WorkerLostError
@@ -8,6 +12,50 @@ from worker.rate_limit import SharedLLMRateLimitExceeded, acquire_llm_slot
 
 
 class CeleryTaskTests(unittest.TestCase):
+    def test_parse_upload_normalizes_json_and_zip_exports(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            chatgpt_file = temp / "chatgpt.json"
+            chatgpt_file.write_text(
+                json.dumps(
+                    [
+                        {
+                            "conversation_id": "chatgpt-1",
+                            "messages": [
+                                {"author": {"role": "user"}, "content": {"parts": ["Question"]}}
+                            ],
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            gemini_file = temp / "gemini.zip"
+            with zipfile.ZipFile(gemini_file, "w") as archive:
+                archive.writestr(
+                    "Takeout/My Activity/Gemini Apps/My Activity.json",
+                    json.dumps(
+                        [
+                            {
+                                "title": "Asked Gemini: Question",
+                                "details": [{"name": "Prompt", "value": "Question"}],
+                            }
+                        ]
+                    ),
+                )
+
+            for source, platform in ((chatgpt_file, "chatgpt"), (gemini_file, "gemini")):
+                with self.subTest(platform=platform):
+                    def load_and_inspect(extracted_dir, upload_id, platform):
+                        files = list(Path(extracted_dir).glob("*.json"))
+                        self.assertEqual(len(files), 1)
+                        normalized = json.loads(files[0].read_text(encoding="utf-8"))
+                        self.assertEqual(normalized["messages"][0]["role"], "user")
+                        self.assertEqual(normalized["messages"][0]["content"], "Question")
+                        return 1, 1, 0
+
+                    with patch.object(tasks, "load_folder", side_effect=load_and_inspect):
+                        self.assertEqual(tasks._parse_upload(7, source, platform), (1, 1, 0))
+
     def test_queues_are_separate_and_tasks_are_late_acked(self):
         self.assertEqual(
             {queue.name for queue in app.conf.task_queues},

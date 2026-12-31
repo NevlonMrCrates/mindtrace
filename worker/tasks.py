@@ -1,5 +1,4 @@
 import math
-import shutil
 import tempfile
 import uuid
 from pathlib import Path
@@ -136,9 +135,9 @@ def _parse_upload(upload_id, file_key, platform):
     with tempfile.TemporaryDirectory(prefix="mindtrace-parse-") as temp_dir:
         extracted_dir = Path(temp_dir)
         if source.suffix.lower() == ".zip":
-            ChatExtractor(platform).claude_extract(source, extracted_dir)
+            ChatExtractor(platform).extract(source, extracted_dir)
         elif source.suffix.lower() == ".json":
-            shutil.copyfile(source, extracted_dir / "conversation.json")
+            ChatExtractor(platform).extract(source, extracted_dir)
         else:
             raise ValueError(f"Unsupported upload file type: {source.suffix or '(none)'}")
         return load_folder(extracted_dir, upload_id=upload_id, platform=platform)
