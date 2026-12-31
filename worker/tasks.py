@@ -134,9 +134,10 @@ def _parse_upload(upload_id, file_key, platform):
 
     with tempfile.TemporaryDirectory(prefix="mindtrace-parse-") as temp_dir:
         extracted_dir = Path(temp_dir)
-        if source.suffix.lower() == ".zip":
-            ChatExtractor(platform).extract(source, extracted_dir)
-        elif source.suffix.lower() == ".json":
+        if (
+            source.suffix.lower() in {".zip", ".json", ".html", ".tgz"}
+            or source.name.lower().endswith(".tar.gz")
+        ):
             ChatExtractor(platform).extract(source, extracted_dir)
         else:
             raise ValueError(f"Unsupported upload file type: {source.suffix or '(none)'}")

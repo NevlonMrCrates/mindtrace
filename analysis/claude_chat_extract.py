@@ -130,6 +130,7 @@ def extract_claude_chats(
             "title": title,
             "uuid": conversation_uuid,
             "created_at": chat.get("created_at"),
+            "updated_at": chat.get("updated_at"),
             "messages": messages,
         }
 

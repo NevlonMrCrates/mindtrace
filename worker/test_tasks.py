@@ -1,7 +1,8 @@
+import io
 import json
 import tempfile
+import tarfile
 import unittest
-import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -29,19 +30,19 @@ class CeleryTaskTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            gemini_file = temp / "gemini.zip"
-            with zipfile.ZipFile(gemini_file, "w") as archive:
-                archive.writestr(
-                    "Takeout/My Activity/Gemini Apps/My Activity.json",
-                    json.dumps(
-                        [
-                            {
-                                "title": "Asked Gemini: Question",
-                                "details": [{"name": "Prompt", "value": "Question"}],
-                            }
-                        ]
-                    ),
+            activity_html = (
+                '<div class="outer-cell">'
+                '<div class="mdl-typography--body-1">Prompted Question</div>'
+                '<div class="mdl-typography--caption">13 Feb 2026, 10:20:42 WET</div>'
+                "</div>"
+            ).encode("utf-8")
+            gemini_file = temp / "gemini.tgz"
+            with tarfile.open(gemini_file, "w:gz") as archive:
+                member = tarfile.TarInfo(
+                    "Takeout/My Activity/Gemini Apps/My Activity.html"
                 )
+                member.size = len(activity_html)
+                archive.addfile(member, io.BytesIO(activity_html))
 
             for source, platform in ((chatgpt_file, "chatgpt"), (gemini_file, "gemini")):
                 with self.subTest(platform=platform):

@@ -1,8 +1,10 @@
 import hashlib
 import json
 import re
+import tarfile
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 
 try:
@@ -12,6 +14,25 @@ except ImportError:
 
 
 _PLATFORMS = {"chatgpt", "claude", "gemini"}
+_GEMINI_TIMEZONES = {
+    "UTC": 0,
+    "GMT": 0,
+    "WET": 0,
+    "WEST": 1,
+    "CET": 1,
+    "CEST": 2,
+    "EET": 2,
+    "EEST": 3,
+    "IST": 5.5,
+    "PST": -8,
+    "PDT": -7,
+    "MST": -7,
+    "MDT": -6,
+    "CST": -6,
+    "CDT": -5,
+    "EST": -5,
+    "EDT": -4,
+}
 
 
 def _safe_filename_uuid(conversation_uuid: str) -> str:
@@ -74,6 +95,151 @@ def _read_export(source: Path, platform: str):
     return json.loads(contents.decode("utf-8-sig"))
 
 
+def _read_gemini_activity_html(source: Path):
+    if source.suffix.lower() == ".html":
+        return source.read_text(encoding="utf-8-sig")
+
+    target_suffix = "my activity/gemini apps/my activity.html"
+    if zipfile.is_zipfile(source):
+        with zipfile.ZipFile(source, "r") as archive:
+            members = [
+                info
+                for info in archive.infolist()
+                if not info.is_dir() and info.filename.replace("\\", "/").lower().endswith(target_suffix)
+            ]
+            if members:
+                return archive.read(members[0]).decode("utf-8-sig")
+
+    if tarfile.is_tarfile(source):
+        with tarfile.open(source, "r:*") as archive:
+            members = [
+                member
+                for member in archive.getmembers()
+                if member.isfile()
+                and member.name.replace("\\", "/").lower().endswith(target_suffix)
+            ]
+            if members:
+                content = archive.extractfile(members[0])
+                if content is not None:
+                    return content.read().decode("utf-8-sig")
+    return None
+
+
+class _GeminiActivityHTMLParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.entries = []
+        self.current_entry = None
+        self.div_depth = 0
+        self.active_segments = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "div":
+            classes = set(dict(attrs).get("class", "").lower().split())
+            if self.current_entry is None:
+                if "outer-cell" not in classes:
+                    return
+                self.current_entry = {"segments": []}
+                self.div_depth = 1
+                return
+
+            self.div_depth += 1
+            if "mdl-typography--body-1" in classes:
+                kind = "body"
+            elif "mdl-typography--caption" in classes:
+                kind = "caption"
+            else:
+                return
+            segment = {"kind": kind, "depth": self.div_depth, "parts": []}
+            self.current_entry["segments"].append(segment)
+            self.active_segments.append(segment)
+        elif tag == "br" and self.active_segments:
+            self.active_segments[-1]["parts"].append("\n")
+
+    def handle_endtag(self, tag):
+        if tag != "div" or self.current_entry is None:
+            return
+        if self.active_segments and self.active_segments[-1]["depth"] == self.div_depth:
+            self.active_segments.pop()
+        self.div_depth -= 1
+        if self.div_depth == 0:
+            self.entries.append(self.current_entry)
+            self.current_entry = None
+            self.active_segments = []
+
+    def handle_data(self, data):
+        if self.active_segments:
+            self.active_segments[-1]["parts"].append(data)
+
+
+def _clean_html_text(value):
+    value = re.sub(r"[ \t\f\v]+", " ", value)
+    return re.sub(r"\n\s*", "\n", value).strip()
+
+
+def _gemini_timestamp(segments):
+    pattern = re.compile(
+        r"\b(\d{1,2} [A-Za-z]{3} \d{4}, \d{2}:\d{2}:\d{2}) ([A-Z]{2,5})\b"
+    )
+    for segment in segments:
+        if segment["kind"] != "caption":
+            continue
+        match = pattern.search(_clean_html_text("".join(segment["parts"])))
+        if not match:
+            continue
+        timezone_name = match.group(2)
+        offset_hours = _GEMINI_TIMEZONES.get(timezone_name)
+        if offset_hours is None:
+            continue
+        try:
+            timestamp = datetime.strptime(match.group(1), "%d %b %Y, %H:%M:%S")
+        except ValueError:
+            continue
+        offset = timedelta(hours=offset_hours)
+        return timestamp.replace(tzinfo=timezone(offset)).isoformat().replace("+00:00", "Z")
+    return None
+
+
+def _gemini_html_conversations(html):
+    parser = _GeminiActivityHTMLParser()
+    parser.feed(html)
+    conversations = []
+    prompt_pattern = re.compile(r"^(?:Prompted\s+|Asked Gemini:\s*)(.*)$", re.IGNORECASE | re.DOTALL)
+    for entry in parser.entries:
+        segments = [
+            (segment["kind"], _clean_html_text("".join(segment["parts"])))
+            for segment in entry["segments"]
+        ]
+        body_segments = [(index, text) for index, (kind, text) in enumerate(segments) if kind == "body" and text]
+        prompt_index = None
+        prompt = None
+        for index, text in body_segments:
+            match = prompt_pattern.match(text)
+            if match:
+                prompt_index = index
+                prompt = match.group(1).strip()
+                break
+        if prompt is None:
+            continue
+
+        response = "\n".join(
+            text
+            for index, text in body_segments
+            if index > prompt_index and not text.lower().startswith("products:")
+        )
+        conversations.append(
+            {
+                "title": None,
+                "prompt": prompt,
+                "response": response or None,
+                "time": _gemini_timestamp(entry["segments"]),
+            }
+        )
+    if not conversations:
+        raise ValueError("Gemini activity HTML does not contain any recognized prompt entries")
+    return conversations
+
+
 def _as_conversations(payload):
     if isinstance(payload, list):
         return payload
@@ -134,7 +300,7 @@ def _normalized_message(message: dict, role=None):
     content = message.get("content")
     if content is None:
         content = message.get("text")
-    return {
+    normalized = {
         "uuid": message.get("uuid") or message.get("id"),
         "role": role,
         "content": _text(content),
@@ -145,6 +311,10 @@ def _normalized_message(message: dict, role=None):
             or message.get("timestamp")
         ),
     }
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("model_slug"), str):
+        normalized["model"] = metadata["model_slug"]
+    return normalized
 
 
 def _chatgpt_messages(chat):
@@ -161,6 +331,31 @@ def _chatgpt_messages(chat):
     mapping = chat.get("mapping")
     if not isinstance(mapping, dict):
         return []
+    current_node = chat.get("current_node")
+    if isinstance(current_node, str) and current_node in mapping:
+        ordered_messages = []
+        visited = set()
+        node_id = current_node
+        while node_id in mapping and node_id not in visited:
+            visited.add(node_id)
+            node = mapping[node_id]
+            if isinstance(node, dict):
+                message = node.get("message")
+                if isinstance(message, dict):
+                    metadata = message.get("metadata")
+                    hidden = (
+                        isinstance(metadata, dict)
+                        and metadata.get("is_visually_hidden_from_conversation") is True
+                    )
+                    normalized = None if hidden else _normalized_message(message)
+                    if normalized is not None:
+                        ordered_messages.append(normalized)
+                parent = node.get("parent")
+                node_id = parent if isinstance(parent, str) else None
+            else:
+                node_id = None
+        return list(reversed(ordered_messages))
+
     ordered = []
     for insertion_order, node in enumerate(mapping.values()):
         if not isinstance(node, dict) or not isinstance(node.get("message"), dict):
@@ -271,6 +466,7 @@ def _normalize_conversation(chat: dict, platform: str, index: int):
         "created_at": _timestamp(
             chat.get("created_at") or chat.get("create_time") or chat.get("time")
         ),
+        "updated_at": _timestamp(chat.get("updated_at") or chat.get("update_time")),
         "messages": messages,
     }
 
@@ -280,7 +476,7 @@ def extract_chat_export(
     out_dir: str | Path = "extracted_chats",
     platform: str = "claude",
 ) -> list[Path]:
-    """Normalize a supported platform export from a ZIP archive or JSON file."""
+    """Normalize a supported platform export from an archive or conversation file."""
     platform = platform.strip().lower()
     if platform not in _PLATFORMS:
         raise ValueError(f"Unsupported chat export format: {platform}")
@@ -290,7 +486,12 @@ def extract_chat_export(
     if platform == "claude":
         return extract_claude_chats(source, out_dir)
 
-    conversations = _as_conversations(_read_export(source, platform))
+    html = _read_gemini_activity_html(source) if platform == "gemini" else None
+    conversations = (
+        _gemini_html_conversations(html)
+        if html is not None
+        else _as_conversations(_read_export(source, platform))
+    )
     output_dir = Path(out_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     saved_files = []
